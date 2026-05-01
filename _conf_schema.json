@@ -20,38 +20,68 @@
   "blacklist_level_threshold": {
     "type": "int",
     "description": "拉黑阈值",
-    "hint": "QQ 等级低于该值时踢出并加入插件黑名单。默认低于 5 级。",
-    "default": 5
+    "hint": "QQ 等级低于该值时踢出并加入插件黑名单。默认低于 3 级。",
+    "default": 3
   },
   "kick_level_threshold": {
     "type": "int",
     "description": "踢出阈值",
-    "hint": "QQ 等级低于该值时踢出但不拉黑。默认低于 10 级。",
-    "default": 10
+    "hint": "QQ 等级低于该值时踢出但不拉黑。默认低于 5 级。",
+    "default": 5
   },
   "mute_level_threshold": {
     "type": "int",
     "description": "禁言阈值",
-    "hint": "QQ 等级低于该值时禁言。默认低于 15 级。",
-    "default": 15
+    "hint": "QQ 等级低于该值时禁言。默认低于 10 级。",
+    "default": 10
   },
   "mute_days": {
     "type": "int",
     "description": "低等级禁言天数",
-    "hint": "QQ 等级低于禁言阈值时禁言的天数，默认 30 天。实际上限取决于 QQ/NapCat/机器人权限。",
-    "default": 30
+    "hint": "QQ 等级低于禁言阈值时禁言的天数，默认 10 天。实际上限取决于 QQ/NapCat/机器人权限。",
+    "default": 10
   },
-  "unknown_level_policy": {
+  "zero_level_policy": {
     "type": "string",
-    "description": "未知等级处理策略",
-    "hint": "等级获取失败或用户隐藏等级导致字段为空时的处理方式。可选：ignore、report_only、mute、kick、blacklist_kick。",
-    "default": "mute"
+    "description": "0级处理策略",
+    "hint": "等级为0、隐藏等级导致返回0或无法可靠获取等级时的处理方式。可选：ignore、report_only、watch_mute、kick、blacklist_kick。watch_mute 会先禁言并写入观察列表。",
+    "default": "watch_mute"
   },
-  "unknown_level_mute_days": {
+  "zero_level_mute_days": {
     "type": "int",
-    "description": "未知等级禁言天数",
-    "hint": "unknown_level_policy 为 mute 时使用，默认 1 天。",
+    "description": "0级观察禁言天数",
+    "hint": "zero_level_policy 为 watch_mute 时使用，默认 1 天。",
     "default": 1
+  },
+  "zero_level_pass_level": {
+    "type": "int",
+    "description": "0级观察通过等级",
+    "hint": "观察期内复查到 QQ 等级达到该值时自动解除禁言并移出观察列表。默认 5 级。",
+    "default": 5
+  },
+  "zero_level_initial_check_seconds": {
+    "type": "int",
+    "description": "0级观察初始复查秒数",
+    "hint": "写入观察列表后首次复查的延迟秒数。默认 60 秒。",
+    "default": 60
+  },
+  "zero_level_max_check_seconds": {
+    "type": "int",
+    "description": "0级观察最大复查间隔秒数",
+    "hint": "每次复查未通过后间隔翻倍，但不超过该值。默认 7200 秒。",
+    "default": 7200
+  },
+  "zero_level_watch_seconds": {
+    "type": "int",
+    "description": "0级观察最长秒数",
+    "hint": "从加入观察列表开始计算，超过该时间仍未达到通过等级时，踢出前会最后复查一次，仍未通过才踢出。默认 86400 秒。",
+    "default": 86400
+  },
+  "zero_level_loop_interval_seconds": {
+    "type": "int",
+    "description": "0级观察后台循环秒数",
+    "hint": "后台任务多久醒来一次，检查是否有到达 next_check_at 的观察对象。默认 30 秒。",
+    "default": 30
   },
   "reject_add_request_when_kick": {
     "type": "bool",
@@ -71,10 +101,10 @@
     "hint": "低于禁言阈值并被禁言后，是否在群内发送提示语。",
     "default": true
   },
-  "notify_on_unknown_level": {
+  "notify_on_zero_level": {
     "type": "bool",
-    "description": "未知等级处理后发送群提示",
-    "hint": "等级未知并按策略处理后，是否在群内发送提示语。",
+    "description": "0级处理后发送群提示",
+    "hint": "等级为0或无法可靠获取等级并按0级策略处理后，是否在群内发送提示语。",
     "default": true
   },
   "notify_on_kick": {
@@ -101,11 +131,11 @@
     "hint": "可使用 {user_id}、{group_id}、{level} 占位符。",
     "default": "{user_id} 的 QQ 等级是 {level}，出于风控考虑禁言处理，如需解除，可以联系管理员处理。"
   },
-  "unknown_level_notice_template": {
+  "zero_level_notice_template": {
     "type": "string",
-    "description": "未知等级提示语",
+    "description": "0级观察提示语",
     "hint": "可使用 {user_id}、{group_id}、{level} 占位符。",
-    "default": "暂时没能获取到 {user_id} 的 QQ 等级，出于风控暂时禁言处理，如有需要，可以联系管理员解禁。"
+    "default": "{user_id} 的 QQ 等级是 {level}，出于风控考虑禁言处理，如需解除，请打开个人资料中的QQ等级显示，一段时间后将自动解禁。"
   },
   "kick_notice_template": {
     "type": "string",

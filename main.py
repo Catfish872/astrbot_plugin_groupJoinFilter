@@ -4,6 +4,7 @@
 基于 NapCat/aiocqhttp 的 OneBot 能力获取 QQ 等级，并按配置执行拉黑、踢出、禁言或上报。
 """
 
+import asyncio
 import json
 import time
 from dataclasses import dataclass
@@ -18,7 +19,7 @@ from astrbot.api.star import Context, Star, StarTools, register
 PLUGIN_NAME = "astrbot_plugin_groupJoinFilter"
 PLUGIN_DISPLAY_NAME = "群入群等级过滤"
 DEFAULT_MUTE_SECONDS_MAX = 30 * 24 * 60 * 60
-UNKNOWN_LEVEL_POLICIES = {"ignore", "report_only", "mute", "kick", "blacklist_kick"}
+ZERO_LEVEL_POLICIES = {"ignore", "report_only", "watch_mute", "kick", "blacklist_kick"}
 
 
 @dataclass
@@ -46,24 +47,37 @@ class GroupJoinFilter(Star):
         self.data_dir = Path(StarTools.get_data_dir()) / PLUGIN_NAME
         self.blacklist_path = self.data_dir / "blacklist.json"
         self.whitelist_path = self.data_dir / "whitelist.json"
+        self.zero_level_watchlist_path = self.data_dir / "zero_level_watchlist.json"
         self.actions_path = self.data_dir / "actions.jsonl"
 
         self.blacklist: Dict[str, Dict[str, Any]] = {}
         self.whitelist: Dict[str, Dict[str, Any]] = {}
+        self.zero_level_watchlist: Dict[str, Dict[str, Any]] = {}
         self.level_cache: Dict[str, Tuple[float, LevelInfo]] = {}
         self.recent_events: Dict[str, float] = {}
+        self.last_aiocqhttp_event: Optional[AstrMessageEvent] = None
+        self.zero_level_watch_task: Optional[asyncio.Task] = None
 
     async def initialize(self):
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.blacklist = self._load_json_map(self.blacklist_path)
         self.whitelist = self._load_json_map(self.whitelist_path)
+        self.zero_level_watchlist = self._load_json_map(self.zero_level_watchlist_path)
+        self.zero_level_watch_task = asyncio.create_task(self._zero_level_watch_loop())
         logger.info(
-            f"[{PLUGIN_NAME}] 已启动：黑名单 {len(self.blacklist)} 人，白名单 {len(self.whitelist)} 人。"
+            f"[{PLUGIN_NAME}] 已启动：黑名单 {len(self.blacklist)} 人，白名单 {len(self.whitelist)} 人，0级观察 {len(self.zero_level_watchlist)} 人。"
         )
 
     async def terminate(self):
+        if self.zero_level_watch_task:
+            self.zero_level_watch_task.cancel()
+            try:
+                await self.zero_level_watch_task
+            except asyncio.CancelledError:
+                pass
         self._save_json_map(self.blacklist_path, self.blacklist)
         self._save_json_map(self.whitelist_path, self.whitelist)
+        self._save_json_map(self.zero_level_watchlist_path, self.zero_level_watchlist)
 
     # ------------------------------------------------------------------
     # 配置与持久化
@@ -75,13 +89,17 @@ class GroupJoinFilter(Star):
             except Exception:
                 return default
 
-        unknown_policy = str(get("unknown_level_policy", "mute")).strip().lower()
-        if unknown_policy not in UNKNOWN_LEVEL_POLICIES:
-            unknown_policy = "mute"
+        zero_level_policy = str(
+            get("zero_level_policy", get("unknown_level_policy", "watch_mute"))
+        ).strip().lower()
+        if zero_level_policy == "mute":
+            zero_level_policy = "watch_mute"
+        if zero_level_policy not in ZERO_LEVEL_POLICIES:
+            zero_level_policy = "watch_mute"
 
-        blacklist_threshold = self._safe_int(get("blacklist_level_threshold", 5), 5)
-        kick_threshold = self._safe_int(get("kick_level_threshold", 10), 10)
-        mute_threshold = self._safe_int(get("mute_level_threshold", 20), 20)
+        blacklist_threshold = self._safe_int(get("blacklist_level_threshold", 3), 3)
+        kick_threshold = self._safe_int(get("kick_level_threshold", 5), 5)
+        mute_threshold = self._safe_int(get("mute_level_threshold", 10), 10)
 
         return {
             "enabled": self._safe_bool(get("enabled", True), True),
@@ -90,10 +108,28 @@ class GroupJoinFilter(Star):
             "blacklist_level_threshold": max(0, blacklist_threshold),
             "kick_level_threshold": max(0, kick_threshold),
             "mute_level_threshold": max(0, mute_threshold),
-            "mute_days": max(1, self._safe_int(get("mute_days", 30), 30)),
-            "unknown_level_policy": unknown_policy,
-            "unknown_level_mute_days": max(
-                1, self._safe_int(get("unknown_level_mute_days", 1), 1)
+            "mute_days": max(1, self._safe_int(get("mute_days", 10), 10)),
+            "zero_level_policy": zero_level_policy,
+            "zero_level_mute_days": max(
+                1,
+                self._safe_int(
+                    get("zero_level_mute_days", get("unknown_level_mute_days", 1)), 1
+                ),
+            ),
+            "zero_level_pass_level": max(
+                1, self._safe_int(get("zero_level_pass_level", 5), 5)
+            ),
+            "zero_level_initial_check_seconds": max(
+                10, self._safe_int(get("zero_level_initial_check_seconds", 60), 60)
+            ),
+            "zero_level_max_check_seconds": max(
+                60, self._safe_int(get("zero_level_max_check_seconds", 7200), 7200)
+            ),
+            "zero_level_watch_seconds": max(
+                60, self._safe_int(get("zero_level_watch_seconds", 86400), 86400)
+            ),
+            "zero_level_loop_interval_seconds": max(
+                5, self._safe_int(get("zero_level_loop_interval_seconds", 30), 30)
             ),
             "reject_add_request_when_kick": self._safe_bool(
                 get("reject_add_request_when_kick", True), True
@@ -102,8 +138,8 @@ class GroupJoinFilter(Star):
                 get("auto_blacklist_below_threshold", True), True
             ),
             "notify_on_mute": self._safe_bool(get("notify_on_mute", True), True),
-            "notify_on_unknown_level": self._safe_bool(
-                get("notify_on_unknown_level", True), True
+            "notify_on_zero_level": self._safe_bool(
+                get("notify_on_zero_level", get("notify_on_unknown_level", True)), True
             ),
             "notify_on_kick": self._safe_bool(get("notify_on_kick", True), True),
             "level_cache_seconds": max(
@@ -118,10 +154,13 @@ class GroupJoinFilter(Star):
                     "{user_id} 的 QQ 等级是 {level}，出于风控考虑禁言处理，如需解除，可以联系管理员处理。",
                 )
             ),
-            "unknown_level_notice_template": str(
+            "zero_level_notice_template": str(
                 get(
-                    "unknown_level_notice_template",
-                    "暂时没能获取到 {user_id} 的 QQ 等级，出于风控暂时禁言处理，如有需要，可以联系管理员解禁。",
+                    "zero_level_notice_template",
+                    get(
+                        "unknown_level_notice_template",
+                        "{user_id} 的 QQ 等级是 {level}，出于风控考虑禁言处理，如需解除，请打开个人资料中的QQ等级显示，一段时间后将自动解禁。",
+                    ),
                 )
             ),
             "kick_notice_template": str(
@@ -206,6 +245,8 @@ class GroupJoinFilter(Star):
             return
         if event.get_platform_name() != "aiocqhttp":
             return
+
+        self.last_aiocqhttp_event = event
 
         raw = self._get_raw_event(event)
         if not raw:
@@ -420,8 +461,8 @@ class GroupJoinFilter(Star):
         request_flag: Any = None,
     ) -> None:
         level = level_info.level
-        if level is None:
-            await self._apply_unknown_level_policy(
+        if level is None or level == 0:
+            await self._apply_zero_level_policy(
                 event, group_id, user_id, source_event, request_flag, level_info
             )
             return
@@ -537,7 +578,7 @@ class GroupJoinFilter(Star):
                 }
             )
 
-    async def _apply_unknown_level_policy(
+    async def _apply_zero_level_policy(
         self,
         event: AstrMessageEvent,
         group_id: str,
@@ -546,44 +587,46 @@ class GroupJoinFilter(Star):
         request_flag: Any,
         level_info: LevelInfo,
     ) -> None:
-        policy = self.settings["unknown_level_policy"]
-        action = "unknown_level_ignored"
+        level_display = 0 if level_info.level == 0 else "未知"
+        policy = self.settings["zero_level_policy"]
+        action = "zero_level_ignored"
         if policy == "ignore":
             pass
         elif policy == "report_only":
-            action = "unknown_level_report"
-            if self.settings["notify_on_unknown_level"]:
+            action = "zero_level_report"
+            if self.settings["notify_on_zero_level"] and source_event != "request":
                 await self._send_group_message(
                     event,
                     group_id,
                     self._format_template(
-                        self.settings["unknown_level_notice_template"],
+                        self.settings["zero_level_notice_template"],
                         user_id=user_id,
                         group_id=group_id,
-                        level="未知",
+                        level=level_display,
                     ),
                 )
-        elif policy == "mute":
+        elif policy == "watch_mute":
             if source_event == "request":
-                action = "unknown_level_needs_mute_after_join"
+                action = "zero_level_needs_watch_after_join"
             else:
-                action = "unknown_level_mute"
+                action = "zero_level_watch_mute"
                 await self._mute_user(
-                    event, group_id, user_id, self.settings["unknown_level_mute_days"]
+                    event, group_id, user_id, self.settings["zero_level_mute_days"]
                 )
-                if self.settings["notify_on_unknown_level"]:
+                self._add_zero_level_watch(user_id, group_id, level_info)
+                if self.settings["notify_on_zero_level"]:
                     await self._send_group_message(
                         event,
                         group_id,
                         self._format_template(
-                            self.settings["unknown_level_notice_template"],
+                            self.settings["zero_level_notice_template"],
                             user_id=user_id,
                             group_id=group_id,
-                            level="未知",
+                            level=level_display,
                         ),
                     )
         elif policy == "kick":
-            action = "unknown_level_kick"
+            action = "zero_level_kick"
             await self._deny_or_kick(
                 event,
                 group_id,
@@ -593,13 +636,13 @@ class GroupJoinFilter(Star):
                 reason="暂时无法确认等级",
             )
         elif policy == "blacklist_kick":
-            action = "unknown_level_blacklist_kick"
+            action = "zero_level_blacklist_kick"
             self._add_to_blacklist(
                 user_id,
                 operator="auto",
-                reason="无法获取 QQ 等级，按未知等级策略加入黑名单",
+                reason="QQ等级为0或无法确认，按0级策略加入黑名单",
                 group_id=group_id,
-                level=None,
+                level=level_info.level,
             )
             await self._deny_or_kick(
                 event,
@@ -615,9 +658,144 @@ class GroupJoinFilter(Star):
                 "action": action,
                 "group_id": group_id,
                 "user_id": user_id,
+                "level": level_info.level,
                 "source_event": source_event,
                 "level_source": level_info.source,
                 "raw": level_info.raw,
+            }
+        )
+
+    def _zero_level_watch_key(self, group_id: str, user_id: str) -> str:
+        return f"{group_id}:{user_id}"
+
+    def _add_zero_level_watch(
+        self, user_id: str, group_id: str, level_info: LevelInfo
+    ) -> None:
+        now = int(time.time())
+        key = self._zero_level_watch_key(group_id, user_id)
+        existed = self.zero_level_watchlist.get(key, {})
+        added_at = self._safe_int(existed.get("added_at"), now) if existed else now
+        interval = self.settings["zero_level_initial_check_seconds"]
+        self.zero_level_watchlist[key] = {
+            "group_id": group_id,
+            "user_id": user_id,
+            "added_at": added_at,
+            "last_checked_at": self._safe_int(existed.get("last_checked_at"), 0),
+            "next_check_at": now + interval,
+            "check_interval_seconds": interval,
+            "last_level": level_info.level,
+            "level_source": level_info.source,
+        }
+        self._save_json_map(self.zero_level_watchlist_path, self.zero_level_watchlist)
+
+    def _remove_zero_level_watch(self, group_id: str, user_id: str) -> None:
+        key = self._zero_level_watch_key(group_id, user_id)
+        if key in self.zero_level_watchlist:
+            self.zero_level_watchlist.pop(key, None)
+            self._save_json_map(self.zero_level_watchlist_path, self.zero_level_watchlist)
+
+    async def _zero_level_watch_loop(self) -> None:
+        while True:
+            try:
+                await self._process_zero_level_watchlist()
+                await asyncio.sleep(self.settings["zero_level_loop_interval_seconds"])
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.error(f"[{PLUGIN_NAME}] 0级观察复查任务异常：{e}")
+
+    async def _process_zero_level_watchlist(self) -> None:
+        if not self.zero_level_watchlist or self.last_aiocqhttp_event is None:
+            return
+        now = int(time.time())
+        for key, item in list(self.zero_level_watchlist.items()):
+            group_id = str(item.get("group_id") or "")
+            user_id = str(item.get("user_id") or "")
+            if not group_id or not user_id:
+                self.zero_level_watchlist.pop(key, None)
+                continue
+
+            added_at = self._safe_int(item.get("added_at"), now)
+            next_check_at = self._safe_int(item.get("next_check_at"), now)
+            expired = now - added_at >= self.settings["zero_level_watch_seconds"]
+            if not expired and now < next_check_at:
+                continue
+
+            await self._check_zero_level_watch_item(group_id, user_id, item, expired)
+        self._save_json_map(self.zero_level_watchlist_path, self.zero_level_watchlist)
+
+    async def _check_zero_level_watch_item(
+        self, group_id: str, user_id: str, item: Dict[str, Any], expired: bool
+    ) -> None:
+        event = self.last_aiocqhttp_event
+        if event is None:
+            return
+        now = int(time.time())
+        try:
+            level_info = await self._get_level_info(
+                event, group_id, user_id, prefer_group=True, no_cache=True
+            )
+        except Exception as e:
+            level_info = LevelInfo(user_id=user_id, level=None, source="error", raw={"error": str(e)})
+
+        level = level_info.level
+        key = self._zero_level_watch_key(group_id, user_id)
+        if level is not None and level >= self.settings["zero_level_pass_level"]:
+            await self._unmute_user(event, group_id, user_id)
+            self.zero_level_watchlist.pop(key, None)
+            self._append_action_log(
+                {
+                    "action": "zero_level_watch_pass_unmute",
+                    "group_id": group_id,
+                    "user_id": user_id,
+                    "level": level,
+                    "level_source": level_info.source,
+                }
+            )
+            return
+
+        if expired:
+            # 到期踢出前已经完成本次 no_cache 最终检查；仍未达到通过等级才移出群聊。
+            await self._kick_user(event, group_id, user_id, reject=True)
+            self.zero_level_watchlist.pop(key, None)
+            self._append_action_log(
+                {
+                    "action": "zero_level_watch_expired_kick",
+                    "group_id": group_id,
+                    "user_id": user_id,
+                    "level": level,
+                    "level_source": level_info.source,
+                }
+            )
+            return
+
+        current_interval = self._safe_int(
+            item.get("check_interval_seconds"),
+            self.settings["zero_level_initial_check_seconds"],
+        )
+        next_interval = min(
+            max(self.settings["zero_level_initial_check_seconds"], current_interval * 2),
+            self.settings["zero_level_max_check_seconds"],
+        )
+        item.update(
+            {
+                "last_checked_at": now,
+                "next_check_at": now + next_interval,
+                "check_interval_seconds": next_interval,
+                "last_level": level,
+                "level_source": level_info.source,
+            }
+        )
+        self.zero_level_watchlist[key] = item
+        self._append_action_log(
+            {
+                "action": "zero_level_watch_continue",
+                "group_id": group_id,
+                "user_id": user_id,
+                "level": level,
+                "next_check_at": item["next_check_at"],
+                "check_interval_seconds": next_interval,
+                "level_source": level_info.source,
             }
         )
 
@@ -680,6 +858,16 @@ class GroupJoinFilter(Star):
         self, event: AstrMessageEvent, group_id: str, user_id: str, days: int
     ) -> None:
         duration = min(max(1, int(days)) * 24 * 60 * 60, DEFAULT_MUTE_SECONDS_MAX)
+        await self._set_group_ban_seconds(event, group_id, user_id, duration)
+
+    async def _unmute_user(
+        self, event: AstrMessageEvent, group_id: str, user_id: str
+    ) -> None:
+        await self._set_group_ban_seconds(event, group_id, user_id, 0)
+
+    async def _set_group_ban_seconds(
+        self, event: AstrMessageEvent, group_id: str, user_id: str, duration: int
+    ) -> None:
         bot = getattr(event, "bot", None)
         if bot and hasattr(bot, "set_group_ban"):
             await bot.set_group_ban(
@@ -852,7 +1040,8 @@ class GroupJoinFilter(Star):
                     f"踢出阈值：低于 {self.settings['kick_level_threshold']} 级",
                     f"禁言阈值：低于 {self.settings['mute_level_threshold']} 级",
                     f"禁言天数：{self.settings['mute_days']} 天",
-                    f"未知等级策略：{self.settings['unknown_level_policy']}",
+                    f"0级策略：{self.settings['zero_level_policy']}",
+                    f"0级观察：{len(self.zero_level_watchlist)} 人，通过等级：{self.settings['zero_level_pass_level']} 级",
                     f"黑名单：{len(self.blacklist)} 人，白名单：{len(self.whitelist)} 人",
                 ]
             )
@@ -1000,12 +1189,13 @@ class GroupJoinFilter(Star):
             "踢出阈值": ("kick_level_threshold", int),
             "禁言阈值": ("mute_level_threshold", int),
             "禁言天数": ("mute_days", int),
-            "未知策略": ("unknown_level_policy", str),
-            "未知禁言天数": ("unknown_level_mute_days", int),
+            "0级策略": ("zero_level_policy", str),
+            "0级禁言天数": ("zero_level_mute_days", int),
+            "0级通过等级": ("zero_level_pass_level", int),
         }
         if key not in editable:
             yield event.plain_result(
-                "可设置项：拉黑阈值、踢出阈值、禁言阈值、禁言天数、未知策略、未知禁言天数。"
+                "可设置项：拉黑阈值、踢出阈值、禁言阈值、禁言天数、0级策略、0级禁言天数、0级通过等级。"
             )
             return
         setting_key, caster = editable[key]
@@ -1014,9 +1204,9 @@ class GroupJoinFilter(Star):
         except Exception:
             yield event.plain_result("设置失败：参数格式不正确。")
             return
-        if setting_key == "unknown_level_policy" and new_value not in UNKNOWN_LEVEL_POLICIES:
+        if setting_key == "zero_level_policy" and new_value not in ZERO_LEVEL_POLICIES:
             yield event.plain_result(
-                "未知策略可选：ignore、report_only、mute、kick、blacklist_kick。"
+                "0级策略可选：ignore、report_only、watch_mute、kick、blacklist_kick。"
             )
             return
         self.settings[setting_key] = new_value
