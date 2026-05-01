@@ -1,0 +1,9 @@
+name: astrbot_plugin_groupJoinFilter
+display_name: 群入群等级过滤
+desc: 基于 NapCat/aiocqhttp 的 QQ 等级入群过滤插件，支持黑白名单、低等级踢出/拉黑/禁言和管理员指令管理。
+version: v1.0.0
+author: 天各一方
+repo: https://github.com/Catfish872/astrbot_plugin_groupJoinFilter
+support_platforms:
+  - aiocqhttp
+astrbot_version: ">=3"

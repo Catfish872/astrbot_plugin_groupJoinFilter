@@ -1,0 +1,116 @@
+{
+  "enabled": {
+    "type": "bool",
+    "description": "启用插件",
+    "hint": "关闭后不会自动处理入群申请或新成员入群，但管理员命令仍可使用。",
+    "default": true
+  },
+  "enable_request_check": {
+    "type": "bool",
+    "description": "检查入群申请",
+    "hint": "开启后会在收到加群申请时查询 QQ 等级，命中规则时拒绝申请。",
+    "default": true
+  },
+  "enable_increase_check": {
+    "type": "bool",
+    "description": "检查新入群成员",
+    "hint": "开启后会在成员进入群聊后查询 QQ 等级，命中规则时执行踢出或禁言。",
+    "default": true
+  },
+  "blacklist_level_threshold": {
+    "type": "int",
+    "description": "拉黑阈值",
+    "hint": "QQ 等级低于该值时踢出并加入插件黑名单。默认低于 5 级。",
+    "default": 5
+  },
+  "kick_level_threshold": {
+    "type": "int",
+    "description": "踢出阈值",
+    "hint": "QQ 等级低于该值时踢出但不拉黑。默认低于 10 级。",
+    "default": 10
+  },
+  "mute_level_threshold": {
+    "type": "int",
+    "description": "禁言阈值",
+    "hint": "QQ 等级低于该值时禁言。默认低于 15 级。",
+    "default": 15
+  },
+  "mute_days": {
+    "type": "int",
+    "description": "低等级禁言天数",
+    "hint": "QQ 等级低于禁言阈值时禁言的天数，默认 30 天。实际上限取决于 QQ/NapCat/机器人权限。",
+    "default": 30
+  },
+  "unknown_level_policy": {
+    "type": "string",
+    "description": "未知等级处理策略",
+    "hint": "等级获取失败或用户隐藏等级导致字段为空时的处理方式。可选：ignore、report_only、mute、kick、blacklist_kick。",
+    "default": "mute"
+  },
+  "unknown_level_mute_days": {
+    "type": "int",
+    "description": "未知等级禁言天数",
+    "hint": "unknown_level_policy 为 mute 时使用，默认 1 天。",
+    "default": 1
+  },
+  "reject_add_request_when_kick": {
+    "type": "bool",
+    "description": "踢人时拒绝再次申请",
+    "hint": "调用 set_group_kick 时传入 reject_add_request。",
+    "default": true
+  },
+  "auto_blacklist_below_threshold": {
+    "type": "bool",
+    "description": "低于拉黑阈值自动加入黑名单",
+    "hint": "关闭后低于拉黑阈值仍会踢出，但不会写入插件黑名单。",
+    "default": true
+  },
+  "notify_on_mute": {
+    "type": "bool",
+    "description": "禁言后发送群提示",
+    "hint": "低于禁言阈值并被禁言后，是否在群内发送提示语。",
+    "default": true
+  },
+  "notify_on_unknown_level": {
+    "type": "bool",
+    "description": "未知等级处理后发送群提示",
+    "hint": "等级未知并按策略处理后，是否在群内发送提示语。",
+    "default": true
+  },
+  "notify_on_kick": {
+    "type": "bool",
+    "description": "踢出后发送群提示",
+    "hint": "默认开启，避免踢人时刷屏。",
+    "default": true
+  },
+  "level_cache_seconds": {
+    "type": "int",
+    "description": "等级缓存秒数",
+    "hint": "避免短时间内重复请求 NapCat 资料接口。默认 600 秒。",
+    "default": 600
+  },
+  "duplicate_event_seconds": {
+    "type": "int",
+    "description": "重复事件去重秒数",
+    "hint": "同一用户同一群的入群事件在该时间内只处理一次。",
+    "default": 10
+  },
+  "mute_notice_template": {
+    "type": "string",
+    "description": "低等级禁言提示语",
+    "hint": "可使用 {user_id}、{group_id}、{level} 占位符。",
+    "default": "{user_id} 的 QQ 等级是 {level}，出于风控考虑禁言处理，如需解除，可以联系管理员处理。"
+  },
+  "unknown_level_notice_template": {
+    "type": "string",
+    "description": "未知等级提示语",
+    "hint": "可使用 {user_id}、{group_id}、{level} 占位符。",
+    "default": "暂时没能获取到 {user_id} 的 QQ 等级，出于风控暂时禁言处理，如有需要，可以联系管理员解禁。"
+  },
+  "kick_notice_template": {
+    "type": "string",
+    "description": "踢出提示语",
+    "hint": "默认开启 notify_on_kick 后生效。低等级踢出、低等级拉黑踢出、黑名单自动踢出都会复用这一条提示语。可使用 {user_id}、{group_id}、{level} 占位符。",
+    "default": "{user_id} 的 QQ 等级是 {level}，已按当前设置移出群聊。"
+  }
+}
